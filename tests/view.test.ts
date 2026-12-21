@@ -631,5 +631,29 @@ test('real view supports project → issue → Markdown comments, pasted and dro
     assert.equal(copy.title, '独立议题');
     assert.equal(copy.body, '修改正文 ![[附件.png]]');
     assert.deepEqual((await store.snapshot()).timeline.filter(t => t.issueId === copy.id).map(t => t.body), ['首次讨论', '后续讨论']);
+
+    await until(() => !!view.contentEl.querySelector('[aria-label="项目更多操作"]'), '显示项目菜单');
+    click('项目更多操作');
+    menuAction('转为议题');
+    await until(() => !!view.contentEl.querySelector('.li-conversion'), '独立项目转换页');
+    const destinationSelect = page().querySelector('select')!;
+    assert.equal(destinationSelect.value, '');
+    assert.ok(![...destinationSelect.options].some(option => option.value === promoted.id));
+    assert.equal(value(editors()[0]), promoted.description);
+    click('创建议题并归档', page());
+    await until(() => !!page().querySelector('.li-form-error')?.textContent, '必须选择目标');
+    assert.equal((await store.getProject(promoted.id)).status, 'active');
+    fill(destinationSelect, movingProject.id);
+    fill(fields()[0], '汇总议题');
+    fill(editors()[0], '整合后的介绍');
+    page().querySelector('details')!.open = true;
+    await until(() => page().querySelectorAll('.li-comment').length === 3, '预览原议题及两条评论');
+    click('创建议题并归档', page());
+    await until(() => view.getState().projectId === movingProject.id && !!view.getState().issueId, '进入目标议题');
+    const convertedIssue = await store.getIssue(view.getState().issueId);
+    assert.equal(convertedIssue.title, '汇总议题');
+    assert.ok(convertedIssue.body.startsWith('整合后的介绍'));
+    assert.equal((await store.getProject(promoted.id)).status, 'archived');
+    assert.equal(drafts.size, 0);
   } finally { for (const modal of [...mock.modals]) modal.close(); await view.onClose(); mock.Platform.isMacOS = false; dom.window.close(); }
 });

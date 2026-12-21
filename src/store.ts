@@ -1,4 +1,4 @@
-import { issueLink, noteLink } from './types';
+import { issueLink, noteLink, projectHistory } from './types';
 import { sha256Hex, randomUUID } from './platform-crypto';
 import { parseDocument, Document } from 'yaml';
 import type { Issue, IssueInput, IssuePatch, IssueStore, IssueStatus, CloseReason, Project, ProjectInput, PromotionInput, ProjectPatch, Resolved, Snapshot, TimelineEntry, VaultAdapter } from './types';
@@ -259,6 +259,48 @@ export class Store implements IssueStore {
       }
     });
   }
+  async convertProject(source: Project, targetId: string, input: { title: string; body: string }, expectedHistory: string): Promise<Issue> {
+    return this.mutate(async () => {
+      const snap = await this.snapshot();
+      const project = this.pickProject(snap, source.id);
+      this.conflict(project, source.revision ?? source.updatedAt);
+      if (project.status === 'archived') throw new Error('原项目已归档');
+      const target = this.pickProject(snap, targetId);
+      if (target.id === project.id || target.status === 'archived') throw new Error('请选择另一个未归档的项目');
+      const history = projectHistory(snap, project.id);
+      if (history.revision !== expectedHistory) throw new Error('原项目的议题或讨论已变更，请刷新后重试');
+      const previous = await this.adapter.read(project.path);
+      this.conflict({ updatedAt: '', revision: revision(previous) }, project.revision);
+      const origin = `来源项目：${noteLink(project.path, project.title)}`;
+      const body = [input.body.trimEnd(), origin].filter(Boolean).join('\n\n');
+      const issue = await this.insertIssue(target, {
+        title: input.title, body, dueDate: project.dueDate,
+      }, snap, await this.nextIssueNumber(target, snap), project.createdAt);
+      const created = [issue.path];
+      try {
+        for (const entry of history.entries) {
+          // Log source status changes as context without changing the new issue's state.
+          const comment = await this.writeTimeline(issue, 'comment', entry.body, entry.author, {}, entry);
+          created.push(comment.path);
+        }
+        // Vault edits can arrive while a long discussion is being copied.
+        const latest = await this.snapshot();
+        if (projectHistory(latest, project.id).revision !== expectedHistory) {
+          throw new Error('复制期间原项目有更新，请刷新后重试');
+        }
+        if (this.pickProject(latest, target.id).status === 'archived') throw new Error('目标项目已归档');
+        const archived: Project = { ...project, status: 'archived', updatedAt: this.now() };
+        const destination = `已转为议题：${noteLink(issue.path, `${target.title} #${issue.number} ${issue.title}`)}`;
+        const description = [project.description, destination].filter(Boolean).join('\n\n');
+        await this.adapter.write(project.path, markdown(this.projectMeta(archived), description, parse(previous)), previous);
+        return issue;
+      } catch (error) {
+        const results = await Promise.allSettled(created.map(path => this.adapter.trash(path)));
+        if (results.some(result => result.status === 'rejected')) throw new Error('转换失败，部分文件未能撤回，请检查目标项目', { cause: error });
+        throw error;
+      }
+    });
+  }
   async updateIssue(ref: string, patch: IssuePatch, expectedUpdatedAt?: string, comment?: string): Promise<Issue> {
     return this.mutate(async () => {
       const snap = await this.snapshot(); const old = this.pickIssue(snap, ref); this.conflict(old, expectedUpdatedAt);
@@ -322,7 +364,7 @@ export class Store implements IssueStore {
       return this.getIssue(old.id);
     });
   }
-  private async writeTimeline(issue: Issue, kind: 'comment' | 'event', body: string, author: string, event: Metadata = {}, original?: TimelineEntry): Promise<TimelineEntry> {
+  private async writeTimeline(issue: Issue, kind: 'comment' | 'event', body: string, author: string, event: Metadata = {}, original?: Pick<TimelineEntry, 'createdAt' | 'updatedAt'>): Promise<TimelineEntry> {
     const id = `${kind === 'comment' ? 'c' : 'e'}-${randomUUID()}`; const createdAt = original?.createdAt ?? this.now();
     const updatedAt = original?.updatedAt ?? createdAt;
     const path = `${issue.path.slice(0, issue.path.lastIndexOf('/issues/'))}/timeline/${issue.id}/${id}.md`;

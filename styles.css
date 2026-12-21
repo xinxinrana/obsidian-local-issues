@@ -256,6 +256,8 @@ body:has(.li-no-tooltips:hover) .tooltip,
 .local-issues .li-filter-grid .li-field { margin: 0; }
 .local-issues .li-filter-grid select { width: 100%; max-width: none; }
 .local-issues .li-promotion { max-width: 1200px; margin-inline: auto; }
+.local-issues .li-conversion { max-width: 960px; }
+.local-issues .li-conversion-form .cm-content { min-height: 12em; }
 .local-issues .li-promotion-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px 32px; }
 .local-issues .li-promotion-fields > section { min-width: 0; }
 .local-issues .li-promotion-fields h3 { margin: 12px 0 16px; font-size: var(--font-ui-large); }

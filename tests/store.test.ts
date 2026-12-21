@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Store } from '../src/store';
-import type { VaultAdapter } from '../src/types';
+import { projectHistory, type VaultAdapter } from '../src/types';
 
 class Memory implements VaultAdapter {
   files = new Map<string, string>();
@@ -391,4 +391,56 @@ test('promotion rejects stale background and duplicate names before writing', as
   await assert.rejects(store.promoteIssue(source, { title: '新项目' }, [first]), /讨论已变更/);
   await assert.rejects(store.promoteIssue(source, { title: project.title }, (await store.snapshot()).timeline), /同名项目/);
   assert.deepEqual(adapter.files, before);
+});
+
+test('project conversion copies all discussions before archiving, checks conflicts and rolls back failed writes', async () => {
+  const { store, adapter } = setup();
+  const source = await store.createProject({ title: '来源', description: '原项目介绍' });
+  const target = await store.createProject({ title: '目标' });
+  const archived = await store.createProject({ title: '归档', status: 'archived' });
+  await store.createIssue(target.id, { title: '已有议题' });
+  const first = await store.createIssue(source.id, { title: '甲', body: '![[附件.png]]', author: '甲方' });
+  const comment = await store.addComment(first.id, '附件见正文', '乙方');
+  await store.updateIssue(first.id, { status: 'closed' });
+  const stale = projectHistory(await store.snapshot(), source.id);
+  await store.createIssue(source.id, { title: '乙', body: '新问题' });
+  const history = projectHistory(await store.snapshot(), source.id);
+  assert.equal(history.entries.length, 4);
+  const input = { title: '汇总', body: source.description };
+  const convert = () => store.convertProject(source, target.id, input, history.revision);
+  const before = new Map(adapter.files);
+  await assert.rejects(store.convertProject(source, source.id, input, history.revision), /另一个/);
+  await assert.rejects(store.convertProject(source, archived.id, input, history.revision), /未归档/);
+  await assert.rejects(store.convertProject(source, target.id, input, stale.revision), /已变更/);
+  const write = adapter.write.bind(adapter);
+  for (let failure = 1; failure <= 6; failure++) {
+    let count = 0;
+    adapter.write = async (path, text) => {
+      if (++count === failure) throw new Error('模拟失败');
+      await write(path, text);
+    };
+    await assert.rejects(convert(), /模拟失败/);
+    assert.deepEqual(adapter.files, before);
+  }
+  adapter.write = write;
+  const [saved, duplicate] = await Promise.allSettled([convert(), convert()]);
+  assert.equal(saved.status, 'fulfilled');
+  assert.equal(duplicate.status, 'rejected');
+  const issue = saved.value;
+  assert.equal(issue.number, 2);
+  assert.equal(issue.status, 'open');
+  assert.ok(issue.body.includes(source.path.slice(0, -3)));
+  const result = await store.getProject(source.id);
+  assert.equal(result.status, 'archived');
+  assert.ok(result.description.includes(issue.path.slice(0, -3)));
+  const copied = (await store.snapshot()).timeline.filter(entry => entry.issueId === issue.id);
+  assert.equal(copied.length, 4);
+  assert.ok(copied.every(entry => entry.kind === 'comment'));
+  assert.ok(copied[0].body.includes(first.body));
+  assert.ok(copied[1].body.includes(comment.body));
+  assert.equal(copied[1].author, comment.author);
+  assert.equal(copied[1].createdAt, comment.createdAt);
+  assert.ok(copied[2].body.includes('关闭了此 Issue'));
+  assert.ok(copied[3].body.includes('新问题'));
+  assert.equal((await store.getIssue(first.id)).body, first.body);
 });

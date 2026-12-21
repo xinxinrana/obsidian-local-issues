@@ -41,6 +41,7 @@ export interface IssueStore {
   getIssue(ref: string, project?: string): Promise<Issue>;
   createProject(input: ProjectInput): Promise<Project>;
   promoteIssue(source: Issue, input: PromotionInput, history: TimelineEntry[]): Promise<Project>;
+  convertProject(source: Project, targetId: string, input: { title: string; body: string }, expectedHistory: string): Promise<Issue>;
   updateProject(ref: string, patch: ProjectPatch, expectedUpdatedAt?: string): Promise<Project>;
   deleteProject(ref: string, force?: boolean): Promise<{ project: Project; issues: number; folder: string }>;
   createIssue(project: string, input: IssueInput): Promise<Issue>;
@@ -63,3 +64,20 @@ export function noteLink(path: string, alias: string): string {
   return `[[${path.replace(/\.md$/, '')}|${label}]]`;
 }
 export function issueLink(issue: Issue): string { return noteLink(issue.path, `#${issue.number} ${issue.title}`); }
+
+export function projectHistory(data: Snapshot, projectId: string) {
+  const issues = data.issues.filter(issue => issue.projectId === projectId);
+  const byId = new Map(issues.map(issue => [issue.id, issue]));
+  const history = data.timeline.filter(entry => byId.has(entry.issueId));
+  const records = [...issues, ...history].sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+  const revision = JSON.stringify(records.map(record => [record.id, record.revision ?? record.updatedAt]));
+  const entries = records.map(record => {
+    const issue = 'issueId' in record ? byId.get(record.issueId)! : record;
+    const heading = `#${issue.number} ${issue.title}`;
+    const status = issue.status === 'closed' ? CLOSE_REASON_NAMES[issue.closeReason ?? 'completed'] : STATUS_NAMES[issue.status];
+    const label = 'issueId' in record ? heading : `${heading} · ${status}`;
+    const body = [`**${label}**`, record.body].filter(Boolean).join('\n\n');
+    return { author: record.author, createdAt: record.createdAt, updatedAt: record.updatedAt, path: record.path, body };
+  });
+  return { revision, entries, issues: issues.length, comments: history.filter(entry => entry.kind === 'comment').length };
+}
