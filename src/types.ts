@@ -27,6 +27,10 @@ export interface VaultAdapter {
   rename(path: string, destination: string): Promise<void>;
 }
 export type ProjectInput = Pick<Project, 'title'> & Partial<Pick<Project, 'description' | 'status' | 'dueDate'>>;
+export interface PromotionInput extends ProjectInput {
+  issueTitle?: string;
+  issueBody?: string;
+}
 export type ProjectPatch = Partial<ProjectInput>;
 export type IssueInput = Pick<Issue, 'title'> & Partial<Pick<Issue, 'body' | 'status' | 'closeReason' | 'labels' | 'milestone' | 'assignees' | 'parent' | 'dependencies' | 'dueDate' | 'author'>>;
 export type IssuePatch = Partial<IssueInput> & { actor?: string };
@@ -36,7 +40,7 @@ export interface IssueStore {
   getProject(ref: string): Promise<Project>;
   getIssue(ref: string, project?: string): Promise<Issue>;
   createProject(input: ProjectInput): Promise<Project>;
-  promoteIssue(source: Issue, input: ProjectInput, firstComment?: TimelineEntry): Promise<Project>;
+  promoteIssue(source: Issue, input: PromotionInput, history: TimelineEntry[]): Promise<Project>;
   updateProject(ref: string, patch: ProjectPatch, expectedUpdatedAt?: string): Promise<Project>;
   deleteProject(ref: string, force?: boolean): Promise<{ project: Project; issues: number; folder: string }>;
   createIssue(project: string, input: IssueInput): Promise<Issue>;

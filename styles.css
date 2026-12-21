@@ -255,6 +255,16 @@ body:has(.li-no-tooltips:hover) .tooltip,
 .local-issues .li-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: end; gap: 8px 12px; }
 .local-issues .li-filter-grid .li-field { margin: 0; }
 .local-issues .li-filter-grid select { width: 100%; max-width: none; }
+.local-issues .li-promotion { max-width: 1200px; margin-inline: auto; }
+.local-issues .li-promotion-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 16px 32px; }
+.local-issues .li-promotion-fields > section { min-width: 0; }
+.local-issues .li-promotion-fields h3 { margin: 12px 0 16px; font-size: var(--font-ui-large); }
+.local-issues .li-promotion-fields .cm-content { min-height: 14em; }
+.local-issues .li-promotion-fields .cm-scroller { max-height: 42dvh; }
+.local-issues .li-promotion-fields .li-draft-status { grid-column: 1 / -1; }
+.local-issues .li-promotion-history { margin-top: 16px; border-top: 1px solid var(--li-border); }
+.local-issues .li-promotion-history summary { padding-block: 16px; cursor: pointer; font-weight: 600; }
+.local-issues .li-promotion-history .li-markdown { padding: 12px 16px; }
 .local-issues .li-create { max-width: 900px; margin: 0 auto; }
 .local-issues .li-create > h2 { margin-bottom: 20px; }
 .local-issues .li-create-content { min-width: 0; }

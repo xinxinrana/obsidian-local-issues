@@ -1,7 +1,7 @@
 import { issueLink, noteLink } from './types';
 import { sha256Hex, randomUUID } from './platform-crypto';
 import { parseDocument, Document } from 'yaml';
-import type { Issue, IssueInput, IssuePatch, IssueStore, IssueStatus, CloseReason, Project, ProjectInput, ProjectPatch, Resolved, Snapshot, TimelineEntry, VaultAdapter } from './types';
+import type { Issue, IssueInput, IssuePatch, IssueStore, IssueStatus, CloseReason, Project, ProjectInput, PromotionInput, ProjectPatch, Resolved, Snapshot, TimelineEntry, VaultAdapter } from './types';
 
 const PROJECT_STATUSES = ['active', 'paused', 'completed', 'archived'];
 const ISSUE_STATUSES = ['open', 'in-progress', 'closed'];
@@ -205,23 +205,24 @@ export class Store implements IssueStore {
       return this.insertIssue(p, input, snap, await this.nextIssueNumber(p, snap));
     });
   }
-  private async insertIssue(p: Project, input: IssueInput, snap: Snapshot, number: number): Promise<Issue> {
+  private async insertIssue(p: Project, input: IssueInput, snap: Snapshot, number: number, createdAt?: string): Promise<Issue> {
     const id = `i-${randomUUID()}`;
     const time = this.now();
-    const base: Issue = { id, projectId: p.id, number, title: title(input.title), body: '', status: 'open', labels: [], milestone: '', assignees: [], parent: '', dependencies: [], dueDate: '', author: this.author, createdAt: time, updatedAt: time, path: `${p.path.slice(0, p.path.lastIndexOf('/'))}/issues/${String(number).padStart(4, '0')}-${slug(title(input.title))}-${id.slice(2, 10)}.md` };
+    const base: Issue = { id, projectId: p.id, number, title: title(input.title), body: '', status: 'open', labels: [], milestone: '', assignees: [], parent: '', dependencies: [], dueDate: '', author: this.author, createdAt: createdAt ?? time, updatedAt: time, path: `${p.path.slice(0, p.path.lastIndexOf('/'))}/issues/${String(number).padStart(4, '0')}-${slug(title(input.title))}-${id.slice(2, 10)}.md` };
     const value = await this.issueFields(base, input, snap);
     const raw = markdown(this.issueMeta(value, snap), value.body);
     await this.adapter.write(value.path, raw); return { ...value, revision: revision(raw) };
   }
-  async promoteIssue(source: Issue, input: ProjectInput, firstComment?: TimelineEntry): Promise<Project> {
+  async promoteIssue(source: Issue, input: PromotionInput, history: TimelineEntry[]): Promise<Project> {
     return this.mutate(async () => {
       const snap = await this.snapshot();
       const issue = this.pickIssue(snap, source.id);
       this.conflict(issue, source.revision ?? source.updatedAt);
       if (issue.status === 'closed') throw new Error('请先重新打开议题');
-      const first = snap.timeline.find(entry => entry.issueId === issue.id && entry.kind === 'comment');
-      if (first?.id !== firstComment?.id || first?.revision !== firstComment?.revision) {
-        throw new Error('首条评论已变更，请刷新后重新升级');
+      const entries = snap.timeline.filter(entry => entry.issueId === issue.id);
+      if (entries.length !== history.length || entries.some((entry, index) =>
+        entry.id !== history[index].id || entry.revision !== history[index].revision)) {
+        throw new Error('议题讨论已变更，请刷新后确认最新内容');
       }
       const origin = this.pickProject(snap, issue.projectId);
       const backlink = `来源：${noteLink(issue.path, `${origin.title} #${issue.number} ${issue.title}`)}`;
@@ -233,9 +234,14 @@ export class Store implements IssueStore {
       const created = [project.path.slice(0, project.path.lastIndexOf('/'))];
       try {
         const initial = await this.insertIssue(project, {
-          title: issue.title, body: withSource(issue.body), author: issue.author,
+          title: input.issueTitle ?? issue.title, body: input.issueBody ?? issue.body,
+          author: issue.author, milestone: issue.milestone,
           labels: issue.labels, assignees: issue.assignees, dueDate: issue.dueDate,
-        }, snap, 1);
+        }, snap, 1, issue.createdAt);
+        for (const entry of entries) {
+          const event = entry.kind === 'event' ? { from: entry.from, to: entry.to } : {};
+          await this.writeTimeline(initial, entry.kind, entry.body, entry.author, event, entry);
+        }
         const projectLink = noteLink(project.path, project.title);
         const message = `已升级为项目 ${projectLink}，后续进展见 ${issueLink(initial)}。`;
         const comment = await this.writeTimeline(issue, 'comment', message, this.author);
@@ -316,11 +322,12 @@ export class Store implements IssueStore {
       return this.getIssue(old.id);
     });
   }
-  private async writeTimeline(issue: Issue, kind: 'comment' | 'event', body: string, author: string, event: Metadata = {}): Promise<TimelineEntry> {
-    const id = `${kind === 'comment' ? 'c' : 'e'}-${randomUUID()}`; const time = this.now();
+  private async writeTimeline(issue: Issue, kind: 'comment' | 'event', body: string, author: string, event: Metadata = {}, original?: TimelineEntry): Promise<TimelineEntry> {
+    const id = `${kind === 'comment' ? 'c' : 'e'}-${randomUUID()}`; const createdAt = original?.createdAt ?? this.now();
+    const updatedAt = original?.updatedAt ?? createdAt;
     const path = `${issue.path.slice(0, issue.path.lastIndexOf('/issues/'))}/timeline/${issue.id}/${id}.md`;
-    const value: TimelineEntry = { id, issueId: issue.id, kind, body, author, createdAt: time, updatedAt: time, path, ...(event as { from?: IssueStatus; to?: IssueStatus }) };
-    const raw = markdown({ type: `local-issues/${kind}`, id, issueId: issue.id, issue: link(issue.path), author, createdAt: time, updatedAt: time, ...event }, body);
+    const value: TimelineEntry = { id, issueId: issue.id, kind, body, author, createdAt, updatedAt, path, ...(event as { from?: IssueStatus; to?: IssueStatus }) };
+    const raw = markdown({ type: `local-issues/${kind}`, id, issueId: issue.id, issue: link(issue.path), author, createdAt, updatedAt, ...event }, body);
     await this.adapter.write(path, raw); return { ...value, revision: revision(raw) };
   }
   async addComment(ref: string, body: string, author = this.author): Promise<TimelineEntry> {

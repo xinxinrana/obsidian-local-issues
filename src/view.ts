@@ -44,7 +44,7 @@ function pill(parent: HTMLElement, status: string, reason?: CloseReason) {
 const stateOptions: [string, string][] = [['open', '开启'], ['completed', '关闭 · 完成'], ['on-hold', '关闭 · 搁置'], ['not-planned', '关闭 · 不做']];
 const stateValue = (issue: Pick<Issue, 'status' | 'closeReason'>) => issue.status === 'closed' ? issue.closeReason || 'completed' : 'open';
 const statePatch = (value: string): IssuePatch => value === 'open' ? { status: 'open' } : { status: 'closed', closeReason: value as CloseReason };
-interface IssueViewState { creating?: { projectId: string; defaults: Partial<IssueInput> }; projectId?: string; issueId?: string; query?: string; projectState?: string; issueState?: 'open' | 'closed'; mode?: 'list' | 'board' | 'table'; label?: string; milestone?: string; sort?: string; projectSort?: string; group?: string; }
+interface IssueViewState { promoting?: boolean; creating?: { projectId: string; defaults: Partial<IssueInput> }; projectId?: string; issueId?: string; query?: string; projectState?: string; issueState?: 'open' | 'closed'; mode?: 'list' | 'board' | 'table'; label?: string; milestone?: string; sort?: string; projectSort?: string; group?: string; }
 
 type IssueViewPosition = { scrollTop?: number; boardScroll?: number[] };
 
@@ -52,6 +52,8 @@ export class IssuesView extends ItemView {
   private projectId?: string;
   private issueId?: string;
   private listPosition?: IssueViewPosition & { projectId: string; issueId: string; order: string[] };
+  private promoting = false;
+  private savingPromotion = false;
   private creating?: { projectId: string; defaults: Partial<IssueInput> };
   private activeEdit?: { element: HTMLElement; label: string; dirty: () => boolean; discard: () => void };
   private discardPrompt?: Modal;
@@ -122,7 +124,7 @@ export class IssuesView extends ItemView {
     this.renderScope.load(); await this.refresh();
   }
   async onClose() { this.closed = true; ++this.generation; this.disposeViewport?.(); this.disposeViewport = undefined; this.disposeTrackpad?.(); this.disposeTrackpad = undefined; this.deletePrompt?.close(); this.relationPicker?.close(); this.submissionNotice?.hide(); this.discardPrompt?.close(); this.stopEditing(); this.captureDrafts(); this.renderScope.unload(); }
-  getState() { return { projectId: this.projectId, issueId: this.issueId, creating: this.creating, query: this.query, projectState: this.state, issueState: this.issueState, mode: this.mode, label: this.label, milestone: this.milestone, sort: this.sort, projectSort: this.projectSort, group: this.group }; }
+  getState() { return { projectId: this.projectId, issueId: this.issueId, promoting: this.promoting || undefined, creating: this.creating, query: this.query, projectState: this.state, issueState: this.issueState, mode: this.mode, label: this.label, milestone: this.milestone, sort: this.sort, projectSort: this.projectSort, group: this.group }; }
   getEphemeralState(): IssueViewPosition {
     return {
       scrollTop: (this.phone?.content || this.contentEl).scrollTop,
@@ -179,6 +181,7 @@ export class IssuesView extends ItemView {
       return Promise.resolve();
     }
     this.discardPrompt = undefined;
+    if (this.savingPromotion) { new Notice('正在复制议题，请稍候。'); return Promise.resolve(); }
     if (this.batching) { new Notice('正在批量更新，请稍候。'); return Promise.resolve(); }
     if (this.submittingComment && !allowDuringSubmission) {
       this.submissionNotice ??= new Notice('评论正在发表，请稍候再操作。', 0);
@@ -221,6 +224,7 @@ export class IssuesView extends ItemView {
     result.history = false;
     await this.afterEditing(async () => {
       this.projectId = state.projectId; this.issueId = state.issueId; this.creating = state.creating?.projectId === state.projectId ? state.creating : undefined;
+      this.promoting = !Platform.isMobile && !!state.promoting && !!state.issueId;
       this.query = state.query || ''; this.state = state.projectState || ''; this.issueState = state.issueState === 'closed' ? 'closed' : 'open';
       this.mode = state.mode === 'board' || state.mode === 'table' ? state.mode : 'list';
       this.label = state.label || ''; this.milestone = state.milestone || ''; this.sort = state.sort || 'updated'; this.group = state.group || '';
@@ -242,7 +246,7 @@ export class IssuesView extends ItemView {
       }
       const restore = !issueId && !this.creating && this.listPosition?.projectId === projectId ? this.listPosition : undefined;
       await this.leaf.setViewState({ type: VIEW_TYPE, state: {
-        ...this.getState(), projectId, issueId, creating: undefined,
+        ...this.getState(), projectId, issueId, promoting: undefined, creating: undefined,
         ...(!sameProject ? { query: '', projectState: '', label: '', milestone: '' } : {}),
         ...(projectId !== this.projectId ? { group: '', issueState: 'open' } : {}),
       } });
@@ -271,6 +275,8 @@ export class IssuesView extends ItemView {
     this.contentEl.replaceChildren(); this.contentEl.addClass('local-issues');
     const shell = el(this.contentEl, 'div', Platform.isMobile ? 'li-shell' : 'li-shell li-desktop');
     const project = data.projects.find(p => p.id === this.projectId);
+    const current = data.issues.find(i => i.id === this.issueId);
+    if (current?.status !== 'open') this.promoting = false;
     let body: HTMLElement = shell;
     this.phone = Platform.isMobile ? mobilePage(shell) : undefined;
     if (this.phone) {
@@ -284,18 +290,22 @@ export class IssuesView extends ItemView {
       const top = el(shell, 'div', 'li-topbar');
       action(top, '项目', () => safe(() => this.navigate()), 'li-breadcrumb');
       if (project) { el(top, 'span', 'li-muted', '/'); action(top, project.title, () => safe(() => this.navigate(project.id)), 'li-breadcrumb'); }
-      const current = data.issues.find(i => i.id === this.issueId);
       if (current) {
         el(top, 'span', 'li-muted', '/');
-        el(top, 'span', 'li-current-issue', `#${current.number}`).setAttribute('aria-current', 'page');
+        if (this.promoting) {
+          action(top, `#${current.number}`, () => safe(() => this.navigate(current.projectId, current.id)), 'li-breadcrumb');
+          el(top, 'span', 'li-muted', '/');
+          el(top, 'span', 'li-current-issue', '升级为项目').setAttribute('aria-current', 'page');
+        } else el(top, 'span', 'li-current-issue', `#${current.number}`).setAttribute('aria-current', 'page');
       }
       el(top, 'div', 'li-spacer');
-      if (current) this.issueNavigation(top, current);
+      if (current && !this.promoting) this.issueNavigation(top, current);
       action(top, '草稿', () => this.showDrafts(), 'li-subtle');
       action(top, '设置', () => this.host.openSettings(), 'li-subtle', 'settings');
     }
     if (data.warnings.length) { const details = el(body, 'details', 'li-warning'); el(details, 'summary', '', `${data.warnings.length} 个笔记需要检查`); for (const warning of data.warnings) el(details, 'div', '', warning); }
-    if (this.creating && project && this.creating.projectId === project.id) this.issueModal(project, undefined, this.creating.defaults, body);
+    if (this.promoting && current) this.renderPromotion(body, current);
+    else if (this.creating && project && this.creating.projectId === project.id) this.issueModal(project, undefined, this.creating.defaults, body);
     else if (this.issueId) { const issue = data.issues.find(i => i.id === this.issueId); if (issue) this.renderIssue(body, issue); else { el(body, 'p', '', '此 Issue 已移动或不存在。'); action(body, '返回项目', () => safe(() => this.navigate(project?.id))); } }
     else if (project) this.renderProject(body, project);
     else this.renderProjects(body);
@@ -361,6 +371,7 @@ export class IssuesView extends ItemView {
     }
     const issueId = kind === 'comment' ? data.timeline.find(entry => entry.id === id)?.issueId : id;
     const issue = data.issues.find(issue => issue.id === issueId);
+    if (kind === 'promotion' && issue?.status === 'open' && !Platform.isMobile) return { projectId: issue.projectId, issueId: issue.id, promoting: true };
     if (issue && ['issue-body', 'issue-title', 'issue-field', 'new-comment', 'comment'].includes(kind)) return { projectId: issue.projectId, issueId: issue.id };
   }
   private openDraftEditor(key: string) {
@@ -383,7 +394,7 @@ export class IssuesView extends ItemView {
         const route = this.draftRoute(draft.key), project = this.data.projects.find(project => project.id === route?.projectId), issue = this.data.issues.find(issue => issue.id === route?.issueId);
         const row = el(modal.contentEl, 'article', 'li-draft-item');
         const [kind] = draft.key.split(':');
-        const type = ({ 'new-issue': '新建议题', 'new-project': '新建项目', project: '编辑项目', 'issue-body': '编辑正文', 'issue-title': '编辑标题', 'issue-field': '编辑属性', comment: '编辑评论', 'new-comment': '未发表的评论' } as Record<string, string>)[kind] || '未提交的输入';
+        const type = ({ promotion: '升级为项目', 'new-issue': '新建议题', 'new-project': '新建项目', project: '编辑项目', 'issue-body': '编辑正文', 'issue-title': '编辑标题', 'issue-field': '编辑属性', comment: '编辑评论', 'new-comment': '未发表的评论' } as Record<string, string>)[kind] || '未提交的输入';
         el(row, 'strong', '', (['new-issue', 'new-project', 'project', 'issue-title'].includes(kind) ? draft.value.fields[0] : issue?.title) || issue?.title || type);
         el(row, 'p', 'li-muted', `${project?.title ? project.title + ' · ' : ''}${type}`);
         action(row, route ? '继续编辑' : '查看内容', () => {
@@ -391,7 +402,7 @@ export class IssuesView extends ItemView {
           if (!route) { const copy = this.modal('草稿内容'); el(copy.contentEl, 'pre', 'li-draft-raw', [...draft.value.fields, ...draft.value.editors].join('\n\n')); copy.open(); return; }
           safe(async () => {
             this.draftCache.activate(draft.key);
-            await this.leaf.setViewState({ type: VIEW_TYPE, state: { ...this.getState(), projectId: undefined, issueId: undefined, creating: undefined, ...route } });
+            await this.leaf.setViewState({ type: VIEW_TYPE, state: { ...this.getState(), projectId: undefined, issueId: undefined, creating: undefined, promoting: undefined, ...route } });
             this.openDraftEditor(draft.key);
           });
         }, 'mod-cta');
@@ -913,7 +924,7 @@ export class IssuesView extends ItemView {
       ['复制双链', () => safe(async () => { await navigator.clipboard.writeText(issueLink(issue)); new Notice('已复制双链'); })],
       ['分享给 Agent', () => safe(async () => { await navigator.clipboard.writeText(await this.host.resourceLink(issue.id)); new Notice('已复制议题链接'); })],
       ...(!Platform.isMobile && issue.status === 'open' ? [
-        ['升级为项目', () => safe(() => this.afterEditing(() => this.promoteIssue(issue)))] as [string, () => void],
+        ['升级为项目', () => safe(() => this.afterEditing(() => this.leaf.setViewState({ type: VIEW_TYPE, state: { ...this.getState(), promoting: true } })))] as [string, () => void],
       ] : []),
       ['移动议题', () => safe(() => this.afterEditing(() => this.moveIssue(issue)))],
       ['删除议题', () => safe(() => this.afterEditing(() => this.deleteIssue(issue)))],
@@ -1212,28 +1223,77 @@ export class IssuesView extends ItemView {
     return field;
   }
 
-  private promoteIssue(issue: Issue) {
-    const first = this.data.timeline.find(entry => entry.issueId === issue.id && entry.kind === 'comment');
-    const background = first && issue.body && first.body !== issue.body
-      ? `${first.body}\n\n### 原议题描述\n\n${issue.body}`
-      : first?.body || issue.body || issue.title;
-    const modal = this.modal('升级为项目');
-    const form = modal.contentEl;
-    el(form, 'p', 'li-muted', `原议题 #${issue.number} 的正文和附件引用将复制到新项目的 #1。原议题会自动添加项目链接并关闭，讨论记录保留在原处。`);
-    const title = input(this.field(form, '项目名称'), '项目名称', issue.title);
-    const description = this.editor(this.field(form, '项目背景 · Markdown'), background, issue.id, issue.path);
-    modal.onClose = () => description.destroy();
-    this.saveButton(modal, async () => {
-      if (!title.value.trim()) throw new Error('请输入项目名称');
-      const project = await this.host.store.promoteIssue(issue, {
-        title: title.value.trim(), description: description.value, dueDate: issue.dueDate,
-      }, first);
-      modal.close();
-      await this.navigate(project.id);
-      new Notice(`已创建项目「${project.title}」，原议题 #${issue.number} 已关闭`);
-    }, '升级为项目');
-    modal.open();
-    title.focus();
+  private renderPromotion(root: HTMLElement, issue: Issue) {
+    const history = this.data.timeline.filter(entry => entry.issueId === issue.id);
+    const comments = history.filter(entry => entry.kind === 'comment');
+    const page = el(root, 'section', 'li-promotion');
+    const heading = el(page, 'div', 'li-heading');
+    el(heading, 'h2', '', '升级为项目');
+    const actions = el(heading, 'div', 'li-heading-actions');
+    action(actions, '返回原议题', () => safe(() => this.navigate(issue.projectId, issue.id)), 'li-subtle', 'arrow-left');
+    el(page, 'p', 'li-muted', `确认后，原议题 #${issue.number} 将添加项目链接并关闭。新项目的 #1 会保留正文、附件引用和 ${comments.length} 条评论。`);
+    const form = el(page, 'div', 'li-promotion-fields');
+    const project = el(form, 'section');
+    el(project, 'h3', '', '新项目');
+    const name = input(this.field(project, '项目名称'), '项目名称', issue.title);
+    const background = this.editor(this.field(project, '项目介绍'), comments[0]?.body || issue.body || issue.title, issue.id, issue.path);
+    const origin = this.data.projects.find(item => item.id === issue.projectId);
+    el(project, 'p', 'li-muted', `自动附上来源链接 · ${origin?.title ?? ''} #${issue.number}`);
+    const initial = el(form, 'section');
+    el(initial, 'h3', '', '首条议题 #1');
+    const title = input(this.field(initial, '议题标题'), '议题标题', issue.title);
+    const body = this.editor(this.field(initial, '议题正文'), issue.body, issue.id, issue.path);
+    const draft = this.cacheForm(form, `promotion:${issue.id}`);
+    const feedback = el(page, 'p', 'li-form-error');
+    feedback.setAttribute('role', 'alert');
+    if (history.length) {
+      const timeline = el(page, 'details', 'li-promotion-history');
+      el(timeline, 'summary', '', `查看将复制的讨论 · ${comments.length} 条评论`);
+      timeline.addEventListener('toggle', () => {
+        if (!timeline.open || timeline.children.length > 1) return;
+        for (const entry of history) {
+          if (entry.kind === 'event') {
+            el(timeline, 'p', 'li-muted', `${entry.author} ${entry.body} · ${date(entry.createdAt)}`);
+            continue;
+          }
+          const comment = el(timeline, 'article', 'li-comment');
+          const head = el(comment, 'div', 'li-comment-header');
+          el(head, 'strong', '', entry.author);
+          el(head, 'span', 'li-muted', date(entry.createdAt));
+          this.markdown(comment, entry.body, entry.path);
+        }
+      });
+    }
+    const before = JSON.stringify(draft.snapshot());
+    this.startEditing(page, '升级为项目', () => JSON.stringify(draft.snapshot()) !== before || background.uploading || body.uploading, () => page.remove());
+    const submit = action(actions, '确认升级', () => safe(async () => {
+      if (this.savingPromotion) return;
+      feedback.textContent = '';
+      if (!name.value.trim() || !title.value.trim()) { feedback.textContent = '请填写项目名称和议题标题'; return; }
+      if (background.uploading || body.uploading) { feedback.textContent = '附件正在保存，请稍后再试'; return; }
+      const submitted = draft.snapshot();
+      this.savingPromotion = true;
+      submit.disabled = true;
+      form.inert = true;
+      try {
+        const saved = await this.host.store.promoteIssue(issue, {
+          title: name.value.trim(), description: background.value, dueDate: issue.dueDate,
+          issueTitle: title.value.trim(), issueBody: body.value,
+        }, history);
+        draft.complete(submitted);
+        this.savingPromotion = false;
+        this.stopEditing();
+        await this.navigate(saved.id);
+        new Notice(`已创建项目「${saved.title}」，原议题 #${issue.number} 已关闭`);
+      } catch (error) {
+        feedback.textContent = error instanceof Error ? error.message : String(error);
+      } finally {
+        form.inert = false;
+        submit.disabled = false;
+        this.savingPromotion = false;
+      }
+    }), 'mod-cta');
+    name.focus();
   }
 
   private moveIssue(issue: Issue) {
@@ -1389,7 +1449,7 @@ export class IssuesView extends ItemView {
     for (const value of [...new Set(values)].filter(Boolean).sort()) el(list, 'option').value = value;
   }
   private modal(title: string) { const modal = new MobileModal(this.app); this.bindMarkdownShortcuts(modal.scope); suppressTooltips(modal.modalEl); modal.modalEl.addClass('li-modal-container'); modal.contentEl.addClass('local-issues', 'li-modal'); modal.titleEl.setText(title); return modal; }
-  private saveButton(modal: Modal, run: () => Promise<void>, label = '保存') { const buttons = el(modal.modalEl, 'div', 'li-modal-actions'); action(buttons, '取消', () => modal.close()); const feedback = el(modal.contentEl, 'p', 'li-form-error'); feedback.setAttribute('role', 'alert'); const save = action(buttons, label, () => safe(async () => { if (save.disabled) return; save.disabled = true; feedback.textContent = ''; try { if (modal.contentEl.querySelector('[data-uploading]')) throw new Error('附件正在保存，请稍后保存'); await run(); } catch (error) { feedback.textContent = error instanceof Error ? error.message : String(error); } finally { save.disabled = false; } }), 'mod-cta'); }
+  private saveButton(modal: Modal, run: () => Promise<void>) { const buttons = el(modal.modalEl, 'div', 'li-modal-actions'); action(buttons, '取消', () => modal.close()); const feedback = el(modal.contentEl, 'p', 'li-form-error'); feedback.setAttribute('role', 'alert'); const save = action(buttons, '保存', () => safe(async () => { if (save.disabled) return; save.disabled = true; feedback.textContent = ''; try { if (modal.contentEl.querySelector('[data-uploading]')) throw new Error('附件正在保存，请稍后保存'); await run(); } catch (error) { feedback.textContent = error instanceof Error ? error.message : String(error); } finally { save.disabled = false; } }), 'mod-cta'); }
   private editor(parent: HTMLElement, initial: string, ref: string, sourcePath: string, changed?: (body: string) => void, submitOnEnter?: () => boolean) {
     const container = el(parent, 'div', 'li-editor'); const tools = el(container, 'div', 'li-editor-toolbar');
     const tabs = el(tools, 'div', 'li-editor-tabs');

@@ -335,31 +335,50 @@ test('promotion rolls back failed writes and prevents duplicate promotions', asy
   const { adapter, store } = setup();
   const origin = await store.createProject({ title: '来源项目' });
   const source = await store.createIssue(origin.id, { title: '大型议题', body: '背景 ![[资料.png]]' });
+  const first = await store.addComment(source.id, '原评论', 'Evan');
+  await store.editComment(first.id, '原评论 ![[附件.png]]');
+  await store.addComment(source.id, '后续讨论', 'Alice');
+  const history = (await store.snapshot()).timeline;
   const before = new Map(adapter.files);
   const write = adapter.write.bind(adapter);
-  for (let failAt = 1; failAt <= 5; failAt++) {
+  for (let failAt = 1; failAt <= 7; failAt++) {
     let count = 0;
     adapter.write = async (path, content) => {
       if (++count === failAt) throw new Error('模拟写入失败');
       await write(path, content);
     };
-    await assert.rejects(store.promoteIssue(source, { title: source.title }), /模拟写入失败/);
+    await assert.rejects(store.promoteIssue(source, { title: source.title }, history), /模拟写入失败/);
     assert.deepEqual(adapter.files, before);
   }
   adapter.write = write;
   const input = { title: source.title, description: '项目说明' };
   const [project, duplicate] = await Promise.allSettled([
-    store.promoteIssue(source, input), store.promoteIssue(source, input),
+    store.promoteIssue(source, input, history), store.promoteIssue(source, input, history),
   ]);
   assert.equal(project.status, 'fulfilled');
   assert.equal(duplicate.status, 'rejected');
   const snap = await new Store(adapter).snapshot();
   assert.equal(snap.projects.length, 2);
   assert.equal(snap.issues.length, 2);
-  assert.equal(snap.timeline.length, 2);
   assert.ok(project.value.description.includes(source.path.slice(0, -3)));
-  assert.ok(snap.timeline[0].body.includes(project.value.path.slice(0, -3)));
-  assert.equal(snap.timeline[1].to, 'closed');
+  const copy = snap.issues.find(item => item.projectId === project.value.id)!;
+  assert.equal(copy.body, source.body);
+  assert.equal(copy.createdAt, source.createdAt);
+  const originals = snap.timeline.filter(entry => entry.issueId === source.id);
+  assert.equal(originals.length, 4);
+  assert.ok(originals[2].body.includes(project.value.path.slice(0, -3)));
+  assert.equal(originals[3].to, 'closed');
+  const copies = snap.timeline.filter(entry => entry.issueId === copy.id);
+  assert.equal(copies.length, history.length);
+  for (const [index, entry] of copies.entries()) {
+    assert.notEqual(entry.id, history[index].id);
+    assert.equal(entry.body, history[index].body);
+    assert.equal(entry.author, history[index].author);
+    assert.equal(entry.createdAt, history[index].createdAt);
+    assert.equal(entry.updatedAt, history[index].updatedAt);
+  }
+  await store.editComment(copies[0].id, '独立修改');
+  assert.equal((await store.snapshot()).timeline.find(item => item.id === first.id)?.body, history[0].body);
 });
 
 test('promotion rejects stale background and duplicate names before writing', async () => {
@@ -369,7 +388,7 @@ test('promotion rejects stale background and duplicate names before writing', as
   const first = await store.addComment(source.id, '初始背景');
   await store.editComment(first.id, '修订背景');
   const before = new Map(adapter.files);
-  await assert.rejects(store.promoteIssue(source, { title: '新项目' }, first), /首条评论/);
-  await assert.rejects(store.promoteIssue(source, { title: project.title }, (await store.snapshot()).timeline[0]), /同名项目/);
+  await assert.rejects(store.promoteIssue(source, { title: '新项目' }, [first]), /讨论已变更/);
+  await assert.rejects(store.promoteIssue(source, { title: project.title }, (await store.snapshot()).timeline), /同名项目/);
   assert.deepEqual(adapter.files, before);
 });
