@@ -162,10 +162,10 @@ export default class LocalIssuesPlugin extends Plugin implements ViewHost {
           await vault.create(path, content);
         }
       },
-      removeFolder: async path => {
+      trash: async path => {
         path = safe(path);
-        const folder = vault.getAbstractFileByPath(path);
-        if (folder) await vault.trash(folder, this.desktopAvailable && vault.adapter instanceof FileSystemAdapter);
+        const entry = vault.getAbstractFileByPath(path);
+        if (entry) await vault.trash(entry, this.desktopAvailable && vault.adapter instanceof FileSystemAdapter);
       },
       rename: async (path, destination) => {
         path = safe(path); destination = safe(destination);

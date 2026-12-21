@@ -337,9 +337,11 @@ export class IssuesView extends ItemView {
       const [linkpath, ...subpath] = href.split('#');
       const resolved = this.app.metadataCache.getFirstLinkpathDest(linkpath, path)?.path || linkpath;
       const item = this.data.issues.find(i => i.path.replace(/\.md$/, '') === resolved.replace(/\.md$/, ''));
+      const project = this.data.projects.find(p => p.path.replace(/\.md$/, '') === resolved.replace(/\.md$/, ''));
       event.preventDefault(); event.stopPropagation();
       // Let the native Markdown view handle heading/block locations and ordinary notes.
       if (item && !subpath.length) safe(() => this.navigate(item.projectId, item.id));
+      else if (project && !subpath.length) safe(() => this.navigate(project.id));
       else safe(() => this.afterEditing(() => this.app.workspace.openLinkText(href, path, false)));
     }, true);
     return node;
@@ -842,7 +844,7 @@ export class IssuesView extends ItemView {
   private moreButton(parent: HTMLElement, options: [string, () => void][], label: string) {
     if (Platform.isMobile) options = options.filter(([title]) => !title.includes('分享') && !title.startsWith('复制'));
     const button = action(parent, '更多', () => undefined, 'li-subtle li-more', 'ellipsis'); button.setAttribute('aria-label', label);
-    button.addEventListener('click', event => { const menu = new Menu(); for (const [title, run] of options) menu.addItem(item => { const icon = ({ '打开笔记': 'file-text', '编辑项目': 'pencil', '复制双链': 'link', '分享给 Agent': 'share-2', '复制 Issues 列表链接': 'link', '移动议题': 'folder-input', '删除议题': 'trash-2' } as Record<string, string>)[title]; item.setTitle(title).onClick(run); if (icon) item.setIcon(icon); }); menu.showAtMouseEvent(event); });
+    button.addEventListener('click', event => { const menu = new Menu(); for (const [title, run] of options) menu.addItem(item => { const icon = ({ '打开笔记': 'file-text', '编辑项目': 'pencil', '复制双链': 'link', '分享给 Agent': 'share-2', '复制 Issues 列表链接': 'link', '升级为项目': 'folder-plus', '移动议题': 'folder-input', '删除议题': 'trash-2' } as Record<string, string>)[title]; item.setTitle(title).onClick(run); if (icon) item.setIcon(icon); }); menu.showAtMouseEvent(event); });
   }
   private fieldsButton(parent: HTMLElement, fields: Set<string>, options: [string, string][]) { const button = action(parent, '字段', () => undefined, '', 'columns-3'); button.addEventListener('click', event => { const menu = new Menu(); for (const [key, name] of options) menu.addItem(item => item.setTitle(name).setChecked(fields.has(key)).onClick(() => { fields.has(key) ? fields.delete(key) : fields.add(key); safe(() => this.draw()); })); menu.showAtMouseEvent(event); }); }
   private hideColumns(table: HTMLTableElement, keys: string[], fields: Set<string>) { for (const row of table.rows) { if (row.cells.length === 1 && row.cells[0].colSpan > 1) continue; for (let i = 0; i < row.cells.length; i++) row.cells[i].hidden = !!keys[i] && !fields.has(keys[i]); } }
@@ -910,6 +912,9 @@ export class IssuesView extends ItemView {
       ['打开笔记', () => safe(() => this.host.openNote(issue.path))],
       ['复制双链', () => safe(async () => { await navigator.clipboard.writeText(issueLink(issue)); new Notice('已复制双链'); })],
       ['分享给 Agent', () => safe(async () => { await navigator.clipboard.writeText(await this.host.resourceLink(issue.id)); new Notice('已复制议题链接'); })],
+      ...(!Platform.isMobile && issue.status === 'open' ? [
+        ['升级为项目', () => safe(() => this.afterEditing(() => this.promoteIssue(issue)))] as [string, () => void],
+      ] : []),
       ['移动议题', () => safe(() => this.afterEditing(() => this.moveIssue(issue)))],
       ['删除议题', () => safe(() => this.afterEditing(() => this.deleteIssue(issue)))],
     ], 'Issue 更多操作');
@@ -1207,6 +1212,30 @@ export class IssuesView extends ItemView {
     return field;
   }
 
+  private promoteIssue(issue: Issue) {
+    const first = this.data.timeline.find(entry => entry.issueId === issue.id && entry.kind === 'comment');
+    const background = first && issue.body && first.body !== issue.body
+      ? `${first.body}\n\n### 原议题描述\n\n${issue.body}`
+      : first?.body || issue.body || issue.title;
+    const modal = this.modal('升级为项目');
+    const form = modal.contentEl;
+    el(form, 'p', 'li-muted', `原议题 #${issue.number} 的正文和附件引用将复制到新项目的 #1。原议题会自动添加项目链接并关闭，讨论记录保留在原处。`);
+    const title = input(this.field(form, '项目名称'), '项目名称', issue.title);
+    const description = this.editor(this.field(form, '项目背景 · Markdown'), background, issue.id, issue.path);
+    modal.onClose = () => description.destroy();
+    this.saveButton(modal, async () => {
+      if (!title.value.trim()) throw new Error('请输入项目名称');
+      const project = await this.host.store.promoteIssue(issue, {
+        title: title.value.trim(), description: description.value, dueDate: issue.dueDate,
+      }, first);
+      modal.close();
+      await this.navigate(project.id);
+      new Notice(`已创建项目「${project.title}」，原议题 #${issue.number} 已关闭`);
+    }, '升级为项目');
+    modal.open();
+    title.focus();
+  }
+
   private moveIssue(issue: Issue) {
     const choices = this.data.projects.filter(project => project.id !== issue.projectId && project.status !== 'archived');
     const modal = this.modal('移动议题');
@@ -1360,7 +1389,7 @@ export class IssuesView extends ItemView {
     for (const value of [...new Set(values)].filter(Boolean).sort()) el(list, 'option').value = value;
   }
   private modal(title: string) { const modal = new MobileModal(this.app); this.bindMarkdownShortcuts(modal.scope); suppressTooltips(modal.modalEl); modal.modalEl.addClass('li-modal-container'); modal.contentEl.addClass('local-issues', 'li-modal'); modal.titleEl.setText(title); return modal; }
-  private saveButton(modal: Modal, run: () => Promise<void>) { const buttons = el(modal.modalEl, 'div', 'li-modal-actions'); action(buttons, '取消', () => modal.close()); const feedback = el(modal.contentEl, 'p', 'li-form-error'); feedback.setAttribute('role', 'alert'); const save = action(buttons, '保存', () => safe(async () => { if (save.disabled) return; save.disabled = true; feedback.textContent = ''; try { if (modal.contentEl.querySelector('[data-uploading]')) throw new Error('附件正在保存，请稍后保存'); await run(); } catch (error) { feedback.textContent = error instanceof Error ? error.message : String(error); } finally { save.disabled = false; } }), 'mod-cta'); }
+  private saveButton(modal: Modal, run: () => Promise<void>, label = '保存') { const buttons = el(modal.modalEl, 'div', 'li-modal-actions'); action(buttons, '取消', () => modal.close()); const feedback = el(modal.contentEl, 'p', 'li-form-error'); feedback.setAttribute('role', 'alert'); const save = action(buttons, label, () => safe(async () => { if (save.disabled) return; save.disabled = true; feedback.textContent = ''; try { if (modal.contentEl.querySelector('[data-uploading]')) throw new Error('附件正在保存，请稍后保存'); await run(); } catch (error) { feedback.textContent = error instanceof Error ? error.message : String(error); } finally { save.disabled = false; } }), 'mod-cta'); }
   private editor(parent: HTMLElement, initial: string, ref: string, sourcePath: string, changed?: (body: string) => void, submitOnEnter?: () => boolean) {
     const container = el(parent, 'div', 'li-editor'); const tools = el(container, 'div', 'li-editor-toolbar');
     const tabs = el(tools, 'div', 'li-editor-tabs');

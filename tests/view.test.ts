@@ -22,7 +22,7 @@ test('real view supports project → issue → Markdown comments, pasted and dro
     write: async (p, text, expectedRaw) => { if (expectedRaw !== undefined && files.get(p) !== expectedRaw) throw new Error('写入冲突'); files.set(p, text); }, exists: async p => files.has(p) || binary.has(p) || [...files.keys()].some(key => key.startsWith(p + '/')),
     writeBinary: async (p, bytes) => { binary.set(p, bytes); },
     rename: async (p, to) => { for (const [key, value] of [...files]) if (key === p || key.startsWith(p + '/')) { files.set(to + key.slice(p.length), value); files.delete(key); } },
-    removeFolder: async p => { for (const key of [...files.keys()]) if (key.startsWith(`${p}/`)) files.delete(key); } };
+    trash: async p => { for (const key of [...files.keys()]) if (key.startsWith(`${p}/`)) files.delete(key); } };
   const store = new Store(adapter), copied: string[] = [], opened: string[] = [], shared: string[] = [], historyDirections: string[] = [];
   const app = { metadataCache: { getFirstLinkpathDest: () => null }, vault: { getMarkdownFiles: () => [...files.keys()].map(path => ({ path })) }, workspace: { openLinkText: async () => {} } };
   const host = { store, author: 'Evan', commentSubmit: 'mod-enter', navigateHistory: (_leaf: any, direction: string) => { historyDirections.push(direction); }, openNote: async (path: string) => { opened.push(path); }, resourceLink: async (ref?: string) => { shared.push(ref); return 'http://localhost:27183/local-issues/issues/5'; }, openSettings() {} };
@@ -586,5 +586,23 @@ test('real view supports project → issue → Markdown comments, pasted and dro
     await until(() => !!deleteDialog(), '再次确认删除议题'); click('确认删除', deleteDialog()!);
     await until(async () => !(await store.snapshot()).issues.some(i => i.id === moving.id) && !deleteDialog(), '删除议题');
     await until(() => !view.getState().issueId, '删除后回到项目列表');
+    const source = await store.createIssue(movingProject.id, { title: '升级测试', body: '原始需求 ![[附件.png]]' });
+    await store.addComment(source.id, '首次讨论');
+    await store.addComment(source.id, '后续讨论');
+    await view.navigate(movingProject.id, source.id);
+    click('Issue 更多操作');
+    menuAction('升级为项目');
+    await until(() => mock.modals.length > 0, '升级窗口');
+    const promotion = mock.modals.at(-1);
+    const name = promotion.contentEl.querySelector('input');
+    assert.equal(name.value, source.title);
+    assert.equal(value(promotion.contentEl.querySelector('.cm-content')), '首次讨论\n\n### 原议题描述\n\n原始需求 ![[附件.png]]');
+    name.value = '独立项目';
+    click('升级为项目', promotion.modalEl);
+    await until(() => !mock.modals.length && view.getState().projectId !== movingProject.id, '进入新项目');
+    const promoted = await store.getProject('独立项目');
+    assert.equal(view.getState().projectId, promoted.id);
+    assert.equal((await store.getIssue(source.id)).closeReason, 'completed');
+    assert.ok((await store.getIssue('1', promoted.id)).body.includes(source.body));
   } finally { for (const modal of [...mock.modals]) modal.close(); await view.onClose(); mock.Platform.isMacOS = false; dom.window.close(); }
 });

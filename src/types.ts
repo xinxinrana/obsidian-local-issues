@@ -21,8 +21,8 @@ export interface VaultAdapter {
   write(path: string, content: string, expectedRaw?: string): Promise<void>;
   writeBinary(path: string, data: Uint8Array): Promise<void>;
   exists(path: string): Promise<boolean>;
-  /** Moves a project folder to the vault/system trash so a mistaken delete stays recoverable. */
-  removeFolder(path: string): Promise<void>;
+  /** Moves a file or folder to the vault/system trash so a mistaken delete stays recoverable. */
+  trash(path: string): Promise<void>;
   /** Moves a file or folder without overwriting an existing destination. */
   rename(path: string, destination: string): Promise<void>;
 }
@@ -36,6 +36,7 @@ export interface IssueStore {
   getProject(ref: string): Promise<Project>;
   getIssue(ref: string, project?: string): Promise<Issue>;
   createProject(input: ProjectInput): Promise<Project>;
+  promoteIssue(source: Issue, input: ProjectInput, firstComment?: TimelineEntry): Promise<Project>;
   updateProject(ref: string, patch: ProjectPatch, expectedUpdatedAt?: string): Promise<Project>;
   deleteProject(ref: string, force?: boolean): Promise<{ project: Project; issues: number; folder: string }>;
   createIssue(project: string, input: IssueInput): Promise<Issue>;
@@ -53,4 +54,8 @@ export const CLOSE_REASON_NAMES: Record<CloseReason, string> = { completed: '完
 export const STATUS_NAMES: Record<IssueStatus | ProjectStatus, string> = {
   open: '开启', 'in-progress': '进行中', closed: '已关闭', active: '进行中', paused: '已暂停', completed: '已完成', archived: '已归档',
 };
-export function issueLink(issue: Issue): string { return `[[${issue.path.replace(/\.md$/, '')}|#${issue.number} ${issue.title}]]`; }
+export function noteLink(path: string, alias: string): string {
+  const label = alias.replaceAll('[', '［').replaceAll(']', '］').replaceAll('|', '｜');
+  return `[[${path.replace(/\.md$/, '')}|${label}]]`;
+}
+export function issueLink(issue: Issue): string { return noteLink(issue.path, `#${issue.number} ${issue.title}`); }

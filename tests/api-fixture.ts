@@ -23,7 +23,7 @@ export async function fixture() {
     async writeBinary(path, data) { await mkdir(dirname(join(vault, path)), { recursive: true }); await writeFile(join(vault, path), data); },
     async exists(path) { try { await access(join(vault, path)); return true; } catch { return false; } },
     async rename(path, destination) { await mkdir(dirname(join(vault, destination)), { recursive: true }); await rename(join(vault, path), join(vault, destination)); },
-    async removeFolder(path) { await rm(join(vault, path), { recursive: true, force: true }); },
+    async trash(path) { await rm(join(vault, path), { recursive: true, force: true }); },
   };
   const store = new Store(adapter);
   const shares: Record<string, Share> = {};

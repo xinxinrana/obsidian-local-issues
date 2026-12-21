@@ -1,3 +1,4 @@
+import { issueLink, noteLink } from './types';
 import { sha256Hex, randomUUID } from './platform-crypto';
 import { parseDocument, Document } from 'yaml';
 import type { Issue, IssueInput, IssuePatch, IssueStore, IssueStatus, CloseReason, Project, ProjectInput, ProjectPatch, Resolved, Snapshot, TimelineEntry, VaultAdapter } from './types';
@@ -137,13 +138,14 @@ export class Store implements IssueStore {
     return { type: 'local-issues/issue', id: i.id, projectId: i.projectId, project: p ? link(p.path) : '', number: i.number, title: i.title, status: i.status, closeReason: i.status === 'closed' ? (i.closeReason || 'completed') : '', labels: i.labels, milestone: i.milestone, assignees: i.assignees, parent: snap.issues.find(x => x.id === i.parent) ? link(snap.issues.find(x => x.id === i.parent)!.path) : i.parent, dependencies: i.dependencies.map(id => { const item = snap.issues.find(x => x.id === id); return item ? link(item.path) : id; }), dueDate: i.dueDate, author: i.author, createdAt: i.createdAt, updatedAt: i.updatedAt };
   }
   async createProject(input: ProjectInput): Promise<Project> {
-    return this.mutate(async () => {
-      const name = title(input.title); const id = `p-${randomUUID()}`; const time = this.now();
-      const value: Project = { id, title: name, description: input.description === undefined ? '' : fieldText(input.description, '描述'), status: input.status === undefined ? 'active' : status(input.status, PROJECT_STATUSES), dueDate: input.dueDate === undefined ? '' : date(input.dueDate), createdAt: time, updatedAt: time, path: `${this.root}/${slug(name)}-${id.slice(2, 10)}/project.md` };
-      if ((await this.snapshot()).projects.some(p => p.title === name)) throw new Error('已经存在同名项目');
-      const raw = markdown(this.projectMeta(value), value.description);
-      await this.adapter.write(value.path, raw); return { ...value, revision: revision(raw) };
-    });
+    return this.mutate(async () => this.insertProject(input, await this.snapshot()));
+  }
+  private async insertProject(input: ProjectInput, snap: Snapshot): Promise<Project> {
+    const name = title(input.title); const id = `p-${randomUUID()}`; const time = this.now();
+    const value: Project = { id, title: name, description: input.description === undefined ? '' : fieldText(input.description, '描述'), status: input.status === undefined ? 'active' : status(input.status, PROJECT_STATUSES), dueDate: input.dueDate === undefined ? '' : date(input.dueDate), createdAt: time, updatedAt: time, path: `${this.root}/${slug(name)}-${id.slice(2, 10)}/project.md` };
+    if (snap.projects.some(p => p.title === name)) throw new Error('已经存在同名项目');
+    const raw = markdown(this.projectMeta(value), value.description);
+    await this.adapter.write(value.path, raw); return { ...value, revision: revision(raw) };
   }
   async updateProject(ref: string, patch: ProjectPatch, expectedUpdatedAt?: string): Promise<Project> {
     return this.mutate(async () => {
@@ -166,7 +168,7 @@ export class Store implements IssueStore {
       if (issues.length && !force) throw new Error(`项目里还有 ${issues.length} 条议题，删除会一并移除；确认后用 --force，或先归档（project edit --state archived）。`);
       const folder = project.path.slice(0, project.path.lastIndexOf('/'));
       if (!folder.startsWith(`${this.root}/`)) throw new Error(`项目目录不在 ${this.root} 下，已拒绝删除：${folder}`);
-      await this.adapter.removeFolder(folder);
+      await this.adapter.trash(folder);
       return { project, issues: issues.length, folder };
     });
   }
@@ -198,12 +200,57 @@ export class Store implements IssueStore {
   }
   async createIssue(project: string, input: IssueInput): Promise<Issue> {
     return this.mutate(async () => {
-      const snap = await this.snapshot(); const p = this.pickProject(snap, project); const id = `i-${randomUUID()}`; const time = this.now();
-      const number = await this.nextIssueNumber(p, snap);
-      const base: Issue = { id, projectId: p.id, number, title: title(input.title), body: '', status: 'open', labels: [], milestone: '', assignees: [], parent: '', dependencies: [], dueDate: '', author: this.author, createdAt: time, updatedAt: time, path: `${p.path.slice(0, p.path.lastIndexOf('/'))}/issues/${String(number).padStart(4, '0')}-${slug(title(input.title))}-${id.slice(2, 10)}.md` };
-      const value = await this.issueFields(base, input, snap);
-      const raw = markdown(this.issueMeta(value, snap), value.body);
-      await this.adapter.write(value.path, raw); return { ...value, revision: revision(raw) };
+      const snap = await this.snapshot();
+      const p = this.pickProject(snap, project);
+      return this.insertIssue(p, input, snap, await this.nextIssueNumber(p, snap));
+    });
+  }
+  private async insertIssue(p: Project, input: IssueInput, snap: Snapshot, number: number): Promise<Issue> {
+    const id = `i-${randomUUID()}`;
+    const time = this.now();
+    const base: Issue = { id, projectId: p.id, number, title: title(input.title), body: '', status: 'open', labels: [], milestone: '', assignees: [], parent: '', dependencies: [], dueDate: '', author: this.author, createdAt: time, updatedAt: time, path: `${p.path.slice(0, p.path.lastIndexOf('/'))}/issues/${String(number).padStart(4, '0')}-${slug(title(input.title))}-${id.slice(2, 10)}.md` };
+    const value = await this.issueFields(base, input, snap);
+    const raw = markdown(this.issueMeta(value, snap), value.body);
+    await this.adapter.write(value.path, raw); return { ...value, revision: revision(raw) };
+  }
+  async promoteIssue(source: Issue, input: ProjectInput, firstComment?: TimelineEntry): Promise<Project> {
+    return this.mutate(async () => {
+      const snap = await this.snapshot();
+      const issue = this.pickIssue(snap, source.id);
+      this.conflict(issue, source.revision ?? source.updatedAt);
+      if (issue.status === 'closed') throw new Error('请先重新打开议题');
+      const first = snap.timeline.find(entry => entry.issueId === issue.id && entry.kind === 'comment');
+      if (first?.id !== firstComment?.id || first?.revision !== firstComment?.revision) {
+        throw new Error('首条评论已变更，请刷新后重新升级');
+      }
+      const origin = this.pickProject(snap, issue.projectId);
+      const backlink = `来源：${noteLink(issue.path, `${origin.title} #${issue.number} ${issue.title}`)}`;
+      const withSource = (body: string) => [body.trimEnd(), backlink].filter(Boolean).join('\n\n');
+      const previous = await this.adapter.read(issue.path);
+      this.conflict({ updatedAt: '', revision: revision(previous) }, issue.revision);
+      const project = await this.insertProject({ ...input, description: withSource(input.description ?? '') }, snap);
+      snap.projects.push(project);
+      const created = [project.path.slice(0, project.path.lastIndexOf('/'))];
+      try {
+        const initial = await this.insertIssue(project, {
+          title: issue.title, body: withSource(issue.body), author: issue.author,
+          labels: issue.labels, assignees: issue.assignees, dueDate: issue.dueDate,
+        }, snap, 1);
+        const projectLink = noteLink(project.path, project.title);
+        const message = `已升级为项目 ${projectLink}，后续进展见 ${issueLink(initial)}。`;
+        const comment = await this.writeTimeline(issue, 'comment', message, this.author);
+        created.push(comment.path);
+        const event = await this.writeTimeline(issue, 'event', '关闭了此 Issue（完成）', this.author, { from: issue.status, to: 'closed' });
+        created.push(event.path);
+        // Commit the source change last so a failed promotion can be retried.
+        const closed: Issue = { ...issue, status: 'closed', closeReason: 'completed', updatedAt: this.now() };
+        await this.adapter.write(issue.path, markdown(this.issueMeta(closed, snap), issue.body, parse(previous)), previous);
+        return project;
+      } catch (error) {
+        const results = await Promise.allSettled(created.map(path => this.adapter.trash(path)));
+        if (results.some(result => result.status === 'rejected')) throw new Error('升级失败，部分文件未能撤回，请检查新项目和原议题', { cause: error });
+        throw error;
+      }
     });
   }
   async updateIssue(ref: string, patch: IssuePatch, expectedUpdatedAt?: string, comment?: string): Promise<Issue> {

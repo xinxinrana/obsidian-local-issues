@@ -15,8 +15,8 @@ class Memory implements VaultAdapter {
     for (const [key, value] of [...this.files]) if (key === path || key.startsWith(path + '/')) { this.files.set(destination + key.slice(path.length), value); this.files.delete(key); }
   }
   async writeBinary(path: string, data: Uint8Array) { this.binary.set(path, data); }
-  async removeFolder(path: string) {
-    for (const key of [...this.files.keys()]) if (key.startsWith(`${path}/`)) this.files.delete(key);
+  async trash(path: string) {
+    for (const key of [...this.files.keys()]) if (key === path || key.startsWith(`${path}/`)) this.files.delete(key);
     for (const key of [...this.binary.keys()]) if (key.startsWith(`${path}/`)) this.binary.delete(key);
   }
 }
@@ -329,4 +329,47 @@ test('project deletion needs force while issues remain and clears the folder', a
   assert.equal(forced.issues, 1);
   assert.equal((await store.snapshot()).projects.length, 0);
   assert.equal(adapter.files.size, 0);
+});
+
+test('promotion rolls back failed writes and prevents duplicate promotions', async () => {
+  const { adapter, store } = setup();
+  const origin = await store.createProject({ title: '来源项目' });
+  const source = await store.createIssue(origin.id, { title: '大型议题', body: '背景 ![[资料.png]]' });
+  const before = new Map(adapter.files);
+  const write = adapter.write.bind(adapter);
+  for (let failAt = 1; failAt <= 5; failAt++) {
+    let count = 0;
+    adapter.write = async (path, content) => {
+      if (++count === failAt) throw new Error('模拟写入失败');
+      await write(path, content);
+    };
+    await assert.rejects(store.promoteIssue(source, { title: source.title }), /模拟写入失败/);
+    assert.deepEqual(adapter.files, before);
+  }
+  adapter.write = write;
+  const input = { title: source.title, description: '项目说明' };
+  const [project, duplicate] = await Promise.allSettled([
+    store.promoteIssue(source, input), store.promoteIssue(source, input),
+  ]);
+  assert.equal(project.status, 'fulfilled');
+  assert.equal(duplicate.status, 'rejected');
+  const snap = await new Store(adapter).snapshot();
+  assert.equal(snap.projects.length, 2);
+  assert.equal(snap.issues.length, 2);
+  assert.equal(snap.timeline.length, 2);
+  assert.ok(project.value.description.includes(source.path.slice(0, -3)));
+  assert.ok(snap.timeline[0].body.includes(project.value.path.slice(0, -3)));
+  assert.equal(snap.timeline[1].to, 'closed');
+});
+
+test('promotion rejects stale background and duplicate names before writing', async () => {
+  const { adapter, store } = setup();
+  const project = await store.createProject({ title: '同名项目' });
+  const source = await store.createIssue(project.id, { title: '需求' });
+  const first = await store.addComment(source.id, '初始背景');
+  await store.editComment(first.id, '修订背景');
+  const before = new Map(adapter.files);
+  await assert.rejects(store.promoteIssue(source, { title: '新项目' }, first), /首条评论/);
+  await assert.rejects(store.promoteIssue(source, { title: project.title }, (await store.snapshot()).timeline[0]), /同名项目/);
+  assert.deepEqual(adapter.files, before);
 });
