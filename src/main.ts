@@ -114,7 +114,7 @@ export default class LocalIssuesPlugin extends Plugin implements ViewHost {
     } });
     this.addSettingTab(new LocalIssuesSettings(this.app, this));
     this.registerObsidianProtocolHandler('local-issues', params => {
-      void this.openReference(params.issue || params.project || '').catch(this.report);
+      void this.openReference(params.ref || params.issue || params.project || '').catch(this.report);
     });
     this.app.workspace.onLayoutReady(() => {
       if (this.unloaded) return;
@@ -241,6 +241,11 @@ export default class LocalIssuesPlugin extends Plugin implements ViewHost {
   }
 
   async resourceLink(ref?: string, scope?: 'issues'): Promise<string> {
+    if (!this.desktopAvailable) {
+      if (!ref || scope) throw new Error('手机端请打开具体项目或议题后分享');
+      const params = new URLSearchParams({ vault: this.app.vault.getName(), ref });
+      return `obsidian://local-issues?${params}`;
+    }
     if (!this.server) throw new Error('请先在 Local Issues 设置的 Agent 页开启本地服务');
     return `http://localhost:${this.server.port}${decodeURI(await this.routes.path(this.store, ref, scope))}`;
   }

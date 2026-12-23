@@ -191,10 +191,11 @@ test('real view supports project → issue → Markdown comments, pasted and dro
     const oldBoard = view.contentEl.querySelector('.li-board');
     await until(async () => (await store.getIssue(issue.id)).status === 'closed' && (await store.getIssue(issue.id)).closeReason === 'on-hold' && view.contentEl.querySelector('.li-board') !== oldBoard, '看板状态');
     await view.navigate(project.id, issue.id); assert.equal(value(composer().querySelector('.cm-content')), '未发送的草稿'); assert.match(view.contentEl.querySelector('.li-issue-summary').textContent, /搁置/);
-    assert.ok(![...view.contentEl.querySelectorAll('.li-detail-actions button')].some((b: any) => b.textContent === '分享给 Agent'), '次要操作收纳于菜单');
-    click('更多', view.contentEl.querySelector('.li-detail-actions')!); menuAction('分享给 Agent');
-    await until(() => copied.length === 1, '菜单分享'); assert.deepEqual(shared, [issue.id]);
+    click('分享', view.contentEl.querySelector('.li-detail-actions')!);
+    await until(() => copied.length === 1, '一级按钮分享'); assert.deepEqual(shared, [issue.id]);
     assert.match(copied[0], /^http:.*\/local-issues\/issues\/5$/); assert.equal(copied[0].split('\n').length, 1);
+    click('更多', view.contentEl.querySelector('.li-detail-actions')!);
+    assert.ok(!mock.menus.at(-1).items.some((item: any) => item.title === '分享给 Agent'), '常用分享不重复藏在二级菜单');
     click('更多', view.contentEl.querySelector('.li-detail-actions')!); menuAction('复制双链');
     await until(() => copied.length === 2, '菜单复制双链'); assert.ok(copied[1].includes(issue.path.replace(/\.md$/, '')));
     click('更多', view.contentEl.querySelector('.li-detail-actions')!); menuAction('打开笔记');

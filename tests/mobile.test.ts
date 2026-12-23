@@ -31,7 +31,8 @@ test('mobile bundle works without Node globals/modules and exposes only manual v
   const f = await module.exports.createMobileFixture();
   const wait = async (check: () => boolean | Promise<boolean>) => { for (let n = 0; n < 300; n++) { if (await check()) return; await new Promise(r => setTimeout(r, 5)); } assert.fail(f.mock.notices.join(' / ')); };
   const click = (label: string, parent: Element = f.view.contentEl) => { const button = [...parent.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === label || b.getAttribute('aria-label') === label); assert.ok(button, label); button.click(); };
-  const reopened: any[] = [];
+  const reopened: any[] = [], copied: string[] = [];
+  Object.defineProperty(w.navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { copied.push(value); } } });
   try {
     assert.deepEqual(requested, []); assert.equal(f.app.savedData.apiEnabled, true, 'Mobile leaves synchronized desktop preferences intact');
     assert.ok(!f.plugin.commands.some((c: any) => /CLI|Agent|Skill/.test(c.name)));
@@ -44,6 +45,15 @@ test('mobile bundle works without Node globals/modules and exposes only manual v
     await f.view.refresh(); assert.equal(f.view.contentEl.querySelector('input[aria-label="搜索项目"]'), search, 'Sync refresh must not replace an active phone search');
     assert.equal(search.value, '手机'); click('搜索'); await wait(() => f.view.contentEl.querySelectorAll('.li-project-card').length === 1);
     await f.plugin.activate(project.id, issue.id);
+    click('分享', f.view.contentEl.querySelector('.li-mobile-nav'));
+    await wait(() => copied.length === 1);
+    const sharedLink = new URL(copied[0]);
+    assert.equal(sharedLink.protocol, 'obsidian:'); assert.equal(sharedLink.hostname, 'local-issues');
+    assert.equal(sharedLink.searchParams.get('vault'), '手机笔记库'); assert.equal(sharedLink.searchParams.get('ref'), issue.id);
+    await f.plugin.activate(project.id);
+    f.plugin.protocols.get('local-issues')({ ref: sharedLink.searchParams.get('ref') });
+    await wait(() => f.view.getState().issueId === issue.id);
+    assert.ok(f.mock.notices.some((message: string) => message.includes('可在 Obsidian 中打开')));
     const more = f.view.contentEl.querySelector('[aria-label="Issue 更多操作"]'); more.click();
     assert.deepEqual(Array.from(f.mock.menus.at(-1).items, (i: any) => i.title), ['打开笔记', '移动议题', '删除议题']);
     const properties = f.view.contentEl.querySelector('details.li-mobile-properties'); assert.equal(properties.open, false);

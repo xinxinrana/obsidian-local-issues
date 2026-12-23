@@ -694,13 +694,13 @@ export class IssuesView extends ItemView {
   private renderProject(root: HTMLElement, project: Project) {
     const head = this.phone ? undefined : el(root, 'div', 'li-heading'); if (head) { this.shareContextMenu(head, project.id, '项目'); el(head, 'h2', '', project.title); pill(head, project.status); }
     const actions = this.phone?.actions || el(head!, 'div', 'li-heading-actions');
+    this.shareButton(actions, project.id, '项目');
     this.moreButton(actions, [
       ['编辑项目', () => this.projectModal(project)],
       ...(!Platform.isMobile && project.status !== 'archived' ? [
         ['转为议题', () => safe(() => this.leaf.setViewState({ type: VIEW_TYPE, state: { ...this.getState(), converting: true } }))] as [string, () => void],
       ] : []),
       ['打开笔记', () => safe(() => this.host.openNote(project.path))],
-      ['分享给 Agent', () => safe(async () => { await navigator.clipboard.writeText(await this.host.resourceLink(project.id)); new Notice('已复制项目链接'); })],
       ['复制 Issues 列表链接', () => safe(async () => {
         const url = new URL(await this.host.resourceLink(project.id, 'issues'));
         if (this.mode !== 'board') url.searchParams.set('state', this.issueState);
@@ -862,6 +862,14 @@ export class IssuesView extends ItemView {
       safe(open);
     });
   }
+  private shareButton(parent: HTMLElement, ref: string, kind: string) {
+    const button = action(parent, '分享', () => safe(async () => {
+      await navigator.clipboard.writeText(await this.host.resourceLink(ref));
+      new Notice(`已复制${kind}链接${Platform.isMobile ? '，可在 Obsidian 中打开' : ''}`);
+    }), 'li-subtle li-share', 'share-2');
+    button.setAttribute('aria-label', `分享${kind}`);
+    button.title = Platform.isMobile ? '复制可在 Obsidian 中打开的链接' : '复制给 Agent 的链接';
+  }
   private shareContextMenu(target: HTMLElement, ref: string, kind: string) {
     if (Platform.isMobile) return;
     target.addEventListener('contextmenu', event => { event.preventDefault(); const menu = new Menu(); menu.addItem(item => item.setTitle('分享给 Agent').onClick(() => safe(async () => { await navigator.clipboard.writeText(await this.host.resourceLink(ref)); new Notice(`已复制${kind}链接`); }))); menu.showAtMouseEvent(event); });
@@ -933,10 +941,10 @@ export class IssuesView extends ItemView {
       const save = action(controls, '保存', () => safe(async () => { if (!field.value.trim()) throw new Error('请输入 Issue 标题'); save.disabled = true; try { const submitted = draft.snapshot(); await this.host.store.updateIssue(issue.id, { title: field.value.trim(), actor: this.host.author }, draft.revision); draft.complete(submitted); this.stopEditing(); await this.draw(); } finally { save.disabled = false; } }), 'mod-cta'); field.focus();
     })), 'li-subtle'); button.setAttribute('aria-label', '编辑标题'); }; showTitle();
     const controls = this.phone?.actions || el(header, 'div', 'li-detail-actions');
+    this.shareButton(controls, issue.id, '议题');
     this.moreButton(controls, [
       ['打开笔记', () => safe(() => this.host.openNote(issue.path))],
       ['复制双链', () => safe(async () => { await navigator.clipboard.writeText(issueLink(issue)); new Notice('已复制双链'); })],
-      ['分享给 Agent', () => safe(async () => { await navigator.clipboard.writeText(await this.host.resourceLink(issue.id)); new Notice('已复制议题链接'); })],
       ...(!Platform.isMobile && issue.status === 'open' ? [
         ['升级为项目', () => safe(() => this.afterEditing(() => this.leaf.setViewState({ type: VIEW_TYPE, state: { ...this.getState(), promoting: true } })))] as [string, () => void],
       ] : []),
