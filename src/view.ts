@@ -1107,20 +1107,20 @@ export class IssuesView extends ItemView {
     const depField = this.editableProperty(sidebar, issue, '依赖', issue.dependencies.length ? `${issue.dependencies.length} 个依赖` : '无依赖', (area, current) => {
       const chosen = new Set(current.dependencies);
       const chips = el(area, 'div', 'li-selected-dependencies');
-      const search = input(area, '搜索依赖议题');
-      const choices = el(area, 'div', 'li-issue-options');
+      const picker = action(area, '选择依赖', () => this.dependencyPicker(picker, issue, chosen, () => {
+        render(); area.dispatchEvent(new area.ownerDocument.defaultView!.Event('change', { bubbles: true }));
+      }), 'li-parent-picker li-dependency-picker');
+      picker.setAttribute('aria-label', '选择依赖'); picker.setAttribute('aria-haspopup', 'dialog');
       const render = () => {
         chips.replaceChildren();
         for (const id of chosen) {
           const dependency = this.data.issues.find(i => i.id === id);
-          const chip = action(chips, dependency ? `#${dependency.number} ${dependency.title}` : id, () => { chosen.delete(id); render(); }, 'li-subtle li-dependency-chip');
+          const chip = action(chips, dependency ? `#${dependency.number} ${dependency.title}` : id, () => { chosen.delete(id); render(); area.dispatchEvent(new area.ownerDocument.defaultView!.Event('change', { bubbles: true })); }, 'li-subtle li-dependency-chip');
           chip.setAttribute('aria-label', `移除依赖 ${dependency?.title || id}`);
         }
-        this.issueChoices(choices, issue.projectId, issue.number, search.value, new Set([issue.id, ...chosen]), candidate => {
-          chosen.add(candidate.id); render(); area.dispatchEvent(new area.ownerDocument.defaultView!.Event('change', { bubbles: true }));
-        });
+        picker.textContent = chosen.size ? `已选 ${chosen.size} 项 · 继续添加` : '选择依赖';
       };
-      search.addEventListener('input', render); this.issueSearchKeys(search, choices); render();
+      render();
       return () => ({ dependencies: [...chosen] });
     });
     if (issue.dependencies.length) {
@@ -1156,6 +1156,23 @@ export class IssuesView extends ItemView {
       const populate = () => { if (group.open && !list.childElementCount) for (const issue of other) add(list, issue, true); };
       group.addEventListener('toggle', populate); group.open = foreignOpen; populate();
     }
+  }
+  private dependencyPicker(button: HTMLButtonElement, issue: Issue, selected: Set<string>, changed: () => void) {
+    this.relationPicker?.close();
+    const modal = this.relationPicker = this.modal('选择依赖'); modal.modalEl.addClass('li-issue-picker-modal');
+    modal.onClose = () => { if (this.relationPicker === modal) this.relationPicker = undefined; if (button.isConnected) button.focus(); };
+    const search = input(modal.contentEl, '搜索标题、编号或项目'); search.type = 'search'; search.enterKeyHint = 'search'; search.setAttribute('aria-label', '搜索依赖议题');
+    const summary = el(modal.contentEl, 'p', 'li-muted li-issue-picker-summary');
+    const choices = el(modal.contentEl, 'div', 'li-issue-options');
+    const render = () => {
+      summary.textContent = selected.size ? `已选 ${selected.size} 项，可继续添加` : '选择一项后可继续添加';
+      this.issueChoices(choices, issue.projectId, issue.number, search.value, new Set([issue.id, ...selected]), candidate => {
+        selected.add(candidate.id); changed(); search.value = ''; render(); search.focus();
+      });
+    };
+    search.addEventListener('input', render); this.issueSearchKeys(search, choices);
+    action(el(modal.modalEl, 'div', 'li-modal-actions'), '完成', () => modal.close(), 'mod-cta');
+    render(); modal.open(); search.focus();
   }
   private parentInput(parent: HTMLElement, projectId: string, issue: Issue | undefined, value: string) {
     const field = el(parent, 'input'); field.type = 'hidden'; field.value = value; field.setAttribute('aria-label', '父议题');

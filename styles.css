@@ -507,6 +507,7 @@ body:has(.li-no-tooltips:hover) .tooltip,
 .li-issue-picker-modal input[type="search"] { width: 100%; min-height: 36px; flex: 0 0 auto; }
 .li-issue-picker-modal .li-issue-options { max-height: 50dvh; overflow-y: auto; }
 .li-issue-picker-modal .li-issue-picker-clear { align-self: flex-start; margin-block: 6px; }
+.li-issue-picker-modal .li-issue-picker-summary { flex: 0 0 auto; margin: 8px 0 0; font-size: var(--font-ui-small); }
 .is-mobile .local-issues :is(button.li-issue-option,.li-other-projects > summary) { min-height: 44px; }
 
 /* Touch devices can retain :hover after tapping; only mouse interfaces use it. */

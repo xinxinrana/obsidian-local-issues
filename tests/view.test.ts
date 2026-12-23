@@ -424,12 +424,16 @@ test('real view supports project → issue → Markdown comments, pasted and dro
       if (!id) click('无父议题', picker.contentEl);
       else { const option = picker.contentEl.querySelector<HTMLButtonElement>(`[data-issue-id="${id}"]`); assert.ok(option, '父议题候选'); option.click(); }
     };
+    const chooseDependency = (name: string) => {
+      click('选择依赖', propertyArea()); const picker = mock.modals.at(-1)!;
+      click(name, picker.contentEl); click('完成', picker.modalEl);
+    };
     editProperty('父议题'); chooseParent(child.id);
     click('保存', propertyArea());
     await until(() => /循环/.test(propertyArea().querySelector('[role="alert"]')!.textContent!), '父议题循环错误持续显示');
     assert.equal((await store.getIssue(issue.id)).parent, '');
     click('取消', propertyArea());
-    editProperty('依赖'); click(`界面项目 #2 子议题`, propertyArea()); click('保存', propertyArea());
+    editProperty('依赖'); chooseDependency(`界面项目 #2 子议题`); click('保存', propertyArea());
     await until(() => /循环/.test(propertyArea().querySelector('[role="alert"]')!.textContent!), '依赖循环错误持续显示');
     assert.deepEqual((await store.getIssue(issue.id)).dependencies, []);
     click('取消', propertyArea());
@@ -438,10 +442,17 @@ test('real view supports project → issue → Markdown comments, pasted and dro
     await until(async () => (await store.getIssue(issue.id)).parent === relationTarget.id && !propertyArea(), '直接设置父议题');
     editProperty('父议题'); chooseParent(''); click('保存', propertyArea());
     await until(async () => !(await store.getIssue(issue.id)).parent && !propertyArea(), '清除父议题');
-    editProperty('依赖'); fill(propertyArea().querySelector('input'), '关联目标');
+    editProperty('依赖'); click('选择依赖', propertyArea());
+    const dependencyPicker = mock.modals.at(-1)!;
+    assert.ok(!propertyArea().querySelector('.li-issue-options'), '候选只在弹窗中渲染，不撑高侧栏和保存按钮');
+    const dependencySearch = dependencyPicker.contentEl.querySelector('input[aria-label="搜索依赖议题"]')!;
+    fill(dependencySearch, '关联目标');
     const composingEnter = new dom.window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true });
-    propertyArea().querySelector('input')!.dispatchEvent(composingEnter); assert.equal(composingEnter.defaultPrevented, false, '中文输入法确认候选时不提交关联');
-    click(`界面项目 #${relationTarget.number} 关联目标`, propertyArea()); click('保存', propertyArea());
+    dependencySearch.dispatchEvent(composingEnter); assert.equal(composingEnter.defaultPrevented, false, '中文输入法确认候选时不提交关联');
+    click(`界面项目 #${relationTarget.number} 关联目标`, dependencyPicker.contentEl);
+    assert.ok(!dependencyPicker.contentEl.querySelector(`[data-issue-id="${relationTarget.id}"]`), '已选依赖立即从候选移除，避免重复添加');
+    assert.match(dependencyPicker.contentEl.querySelector('.li-issue-picker-summary')!.textContent!, /已选 1 项/);
+    click('完成', dependencyPicker.modalEl); click('保存', propertyArea());
     await until(async () => (await store.getIssue(issue.id)).dependencies.includes(relationTarget.id) && !propertyArea(), '搜索并添加依赖');
     editProperty('依赖'); propertyArea().querySelector<HTMLButtonElement>('[aria-label="移除依赖 关联目标"]')!.click(); click('保存', propertyArea());
     await until(async () => !(await store.getIssue(issue.id)).dependencies.length && !propertyArea(), '移除依赖');
